@@ -42,6 +42,12 @@ Without Supabase values the site renders the seed content from `src/lib/seed.ts`
 - Titles: Alfa Slab One, from Google Fonts via `next/font`.
 - Body: the Figma uses DIN Condensed Bold, which needs a web license. Barlow Condensed Bold stands in. To switch, load the licensed files with `next/font/local` in `src/app/layout.tsx` and keep the `--font-barlow-condensed` variable name.
 
+## Interaction
+
+The whole site is one screen (`src/components/Sections.tsx`). Sections sit side by side at equal width with their titles centered and clipped. Hovering or clicking a section grows it to fill the viewport, slides the title to the left edge and raises the lines in one by one. Clicking the title pins the section and writes its slug to the URL, so `/magpie` is a shareable deep link that loads expanded. Clicking the pinned title, pressing Escape, or moving the mouse out of the window closes it. On phones the sections stack vertically and open on tap.
+
+All timings, easing and behaviour switches are in the `motion` object at the top of that file.
+
 ## Layout notes
 
 The Figma frame is 1440 × 1024. Type sizes scale with viewport width (`--title-size`, `--body-size` in `src/app/globals.css`). Below 768px the grid collapses to one column. Blank grid cells take the color of the tile above them.
