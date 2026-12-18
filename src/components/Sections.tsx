@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Project } from "@/lib/types";
 
 // Everything tunable about the expand/collapse interaction lives here.
@@ -16,9 +16,29 @@ export const motion = {
   hoverExpands: true, // mouse-over opens a section (click always does)
   hoverCollapseDelayMs: 120, // grace period before closing after the mouse leaves
   reopenTravelPx: 24, // after closing, the pointer must move this far before hover reopens
-  closedWeight: 1, // flex-grow of closed sections
-  openWeight: 1000, // flex-grow of the open section (others go to 0)
+  maxColumns: 3, // columns on wide screens; extra sections wrap to new rows
+  mobileBreakpointPx: 768, // below this the sections stack in one column
 };
+
+const desktopQuery = `(min-width: ${motion.mobileBreakpointPx}px)`;
+function subscribeDesktop(cb: () => void) {
+  const mq = window.matchMedia(desktopQuery);
+  mq.addEventListener("change", cb);
+  return () => mq.removeEventListener("change", cb);
+}
+const useIsDesktop = () =>
+  useSyncExternalStore(
+    subscribeDesktop,
+    () => window.matchMedia(desktopQuery).matches,
+    () => true,
+  );
+
+// Track sizes for an animated grid: the open section's column and row take
+// everything, the rest shrink to zero. Same track count in both states, so
+// browsers interpolate between them.
+function tracks(count: number, openIndex: number | null) {
+  return Array.from({ length: count }, (_, i) => (openIndex === null ? "1fr" : i === openIndex ? "1fr" : "0fr")).join(" ");
+}
 
 export type SectionData = Project & { href: string | null };
 
@@ -90,27 +110,41 @@ export function Sections({ projects, initialSlug = null }: Props) {
   };
 
   const anyOpen = active !== null;
+  const isDesktop = useIsDesktop();
+  const cols = isDesktop ? Math.min(motion.maxColumns, Math.max(1, projects.length)) : 1;
+  const rows = Math.max(1, Math.ceil(projects.length / cols));
+  const openIndex = active === null ? -1 : projects.findIndex((p) => p.slug === active);
+  const openCol = openIndex < 0 ? null : openIndex % cols;
+  const openRow = openIndex < 0 ? null : Math.floor(openIndex / cols);
+  const duration = anyOpen ? motion.expandMs : motion.collapseMs;
+
+  // Empty cells in the last row take the color of the section above them so
+  // each column reads as one band, as in the design.
+  const fillerCount = rows * cols - projects.length;
+  const fillers = Array.from({ length: fillerCount }, (_, i) => {
+    const index = projects.length + i;
+    return projects[index - cols]?.bg_color ?? projects[index % cols]?.bg_color ?? "#ffffff";
+  });
 
   return (
     <main
-      className="flex h-dvh w-full flex-col overflow-hidden md:flex-row"
+      className="grid h-dvh w-full overflow-hidden"
+      style={{
+        gridTemplateColumns: tracks(cols, openCol),
+        gridTemplateRows: tracks(rows, openRow),
+        transition: `grid-template-columns ${duration}ms ${motion.easing}, grid-template-rows ${duration}ms ${motion.easing}`,
+      }}
       onMouseLeave={onLeaveAll}
       onMouseEnter={clearLeave}
     >
       {projects.map((project) => {
         const isOpen = active === project.slug;
-        const weight = !anyOpen ? motion.closedWeight : isOpen ? motion.openWeight : 0;
-        const duration = isOpen || !anyOpen ? motion.expandMs : motion.collapseMs;
         return (
           <section
             key={project.id}
             data-open={isOpen || undefined}
             className="relative min-h-0 min-w-0 overflow-hidden"
-            style={{
-              flex: `${weight} 1 0px`,
-              backgroundColor: project.bg_color,
-              transition: `flex-grow ${duration}ms ${motion.easing}`,
-            }}
+            style={{ backgroundColor: project.bg_color }}
             onMouseEnter={(e) => {
               pointer.current = { x: e.clientX, y: e.clientY };
               hoverOpen(project.slug);
@@ -196,6 +230,9 @@ export function Sections({ projects, initialSlug = null }: Props) {
           </section>
         );
       })}
+      {fillers.map((color, i) => (
+        <div key={`filler-${i}`} aria-hidden="true" className="min-h-0 min-w-0" style={{ backgroundColor: color }} />
+      ))}
     </main>
   );
 }

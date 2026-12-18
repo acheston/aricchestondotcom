@@ -44,7 +44,7 @@ Without Supabase values the site renders the seed content from `src/lib/seed.ts`
 
 ## Interaction
 
-The whole site is one screen (`src/components/Sections.tsx`). Sections sit side by side at equal width with their titles centered and clipped. Hovering or clicking a section grows it to fill the viewport, slides the title to the left edge and raises the lines in one by one. Clicking the title pins the section and writes its slug to the URL, so `/magpie` is a shareable deep link that loads expanded. Clicking the pinned title, pressing Escape, or moving the mouse out of the window closes it. On phones the sections stack vertically and open on tap.
+The whole site is one screen (`src/components/Sections.tsx`). Sections fill the viewport in an equal grid of up to three columns (one on phones), wrapping to new rows as projects are added, with titles centered and clipped. Hovering or clicking a section grows it to fill the viewport, slides the title to the left edge and raises the lines in one by one. Clicking the title pins the section and writes its slug to the URL, so `/magpie` is a shareable deep link that loads expanded. Clicking the pinned title, pressing Escape, or moving the mouse out of the window closes it. On phones the sections stack vertically and open on tap.
 
 All timings, easing and behaviour switches are in the `motion` object at the top of that file.
 
