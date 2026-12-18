@@ -1,0 +1,33 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-slab: var(--font-alfa-slab);
+  --font-condensed: var(--font-barlow-condensed);
+}
+
+:root {
+  /* Figma frame is 1440 x 1024. Sizes scale with viewport width from there. */
+  --title-size: clamp(72px, 11.25vw, 162px);
+  --body-size: clamp(32px, 4.44vw, 64px);
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  background: #ffffff;
+  color: #000000;
+}
+
+body {
+  font-family: var(--font-condensed), "DIN Condensed", "Arial Narrow", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-slab {
+  font-family: var(--font-slab), "Alfa Slab One", serif;
+}
+
+.font-condensed {
+  font-family: var(--font-condensed), "DIN Condensed", "Arial Narrow", sans-serif;
+}
