@@ -31,3 +31,11 @@ body {
 .font-condensed {
   font-family: var(--font-condensed), "DIN Condensed", "Arial Narrow", sans-serif;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  [role="dialog"],
+  [role="dialog"] * {
+    transition-duration: 0ms !important;
+    transition-delay: 0ms !important;
+  }
+}

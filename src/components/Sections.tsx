@@ -1,24 +1,31 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Project } from "@/lib/types";
 
-// Everything tunable about the expand/collapse interaction lives here.
+// Everything tunable about the open/close interaction lives here.
 export const motion = {
-  expandMs: 600, // how long a section takes to grow to full screen
-  collapseMs: 450, // how long it takes to return to the equal-width grid
-  easing: "cubic-bezier(0.77, 0, 0.18, 1)", // width + title slide
-  titleMs: 600, // title moving from centered to left-aligned
-  contentDelayMs: 250, // wait after expansion starts before lines appear
+  expandMs: 650, // clip-path growing from the cell to the full viewport
+  collapseMs: 500, // clip-path shrinking back into the cell
+  easing: "cubic-bezier(0.77, 0, 0.18, 1)", // reveal + title slide
+  titleMs: 650, // title travelling from cell-centered to left-aligned
+  contentDelayMs: 250, // wait after the reveal starts before lines appear
   contentStaggerMs: 60, // delay added per line
   contentMs: 500, // each line's rise + fade
   contentRisePx: 40, // how far each line travels up as it appears
   hoverExpands: true, // mouse-over opens a section (click always does)
-  hoverCollapseDelayMs: 120, // grace period before closing after the mouse leaves
+  hoverCollapseDelayMs: 120, // grace period before closing after the mouse leaves the window
   reopenTravelPx: 24, // after closing, the pointer must move this far before hover reopens
   maxColumns: 3, // columns on wide screens; extra sections wrap to new rows
   mobileBreakpointPx: 768, // below this the sections stack in one column
+  titleTopRatio: 240 / 512, // title baseline position inside a closed cell (from the Figma)
+  openTitleTopVh: 23.4, // title position when open, 240px of a 1024px frame
 };
+
+export type SectionData = Project & { href: string | null };
+
+type Props = { projects: SectionData[]; initialSlug?: string | null };
+type Rect = { top: number; left: number; width: number; height: number };
 
 const desktopQuery = `(min-width: ${motion.mobileBreakpointPx}px)`;
 function subscribeDesktop(cb: () => void) {
@@ -27,53 +34,80 @@ function subscribeDesktop(cb: () => void) {
   return () => mq.removeEventListener("change", cb);
 }
 const useIsDesktop = () =>
-  useSyncExternalStore(
-    subscribeDesktop,
-    () => window.matchMedia(desktopQuery).matches,
-    () => true,
-  );
+  useSyncExternalStore(subscribeDesktop, () => window.matchMedia(desktopQuery).matches, () => true);
 
-// Track sizes for an animated grid: the open section's column and row take
-// everything, the rest shrink to zero. Same track count in both states, so
-// browsers interpolate between them.
-function tracks(count: number, openIndex: number | null) {
-  return Array.from({ length: count }, (_, i) => (openIndex === null ? "1fr" : i === openIndex ? "1fr" : "0fr")).join(" ");
-}
-
-export type SectionData = Project & { href: string | null };
-
-type Props = {
-  projects: SectionData[];
-  initialSlug?: string | null;
-};
+const openTitleLeft = "max(4.44vw, calc((100vw - 1440px) / 2 + 64px))";
+const openBodyLeft = "max(24.1vw, calc((100vw - 1440px) / 2 + 347px))";
 
 export function Sections({ projects, initialSlug = null }: Props) {
+  // `active` is the section the panel shows; `expanded` drives the reveal.
+  // Keeping them separate lets the panel keep its content while it closes.
   const [active, setActive] = useState<string | null>(initialSlug);
+  const [expanded, setExpanded] = useState<boolean>(initialSlug !== null);
   const [pinned, setPinned] = useState<boolean>(initialSlug !== null);
+  const [rect, setRect] = useState<Rect | null>(null);
+  const [vp, setVp] = useState({ w: 0, h: 0 });
+
+  const cellRefs = useRef(new Map<string, HTMLElement>());
+  const activeRef = useRef<string | null>(initialSlug);
   const leaveTimer = useRef<number | null>(null);
-  // After a close, ignore hover until the pointer has actually travelled,
-  // otherwise the column that lands under it reopens immediately. (Browsers
-  // fire synthetic mouse events when layout changes under a still pointer.)
+  const hideTimer = useRef<number | null>(null);
   const pointer = useRef({ x: 0, y: 0 });
   const closedAt = useRef<{ x: number; y: number } | null>(null);
 
-  const clearLeave = () => {
-    if (leaveTimer.current) window.clearTimeout(leaveTimer.current);
-    leaveTimer.current = null;
+  const clearTimer = (ref: React.RefObject<number | null>) => {
+    if (ref.current) window.clearTimeout(ref.current);
+    ref.current = null;
+  };
+
+  useEffect(() => {
+    const measure = () => setVp({ w: window.innerWidth, h: window.innerHeight });
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+
+  const measureCell = (slug: string): Rect | null => {
+    const el = cellRefs.current.get(slug);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { top: r.top, left: r.left, width: r.width, height: r.height };
   };
 
   const open = useCallback((slug: string, pin: boolean) => {
-    clearLeave();
-    setActive(slug);
+    clearTimer(leaveTimer);
+    clearTimer(hideTimer);
     if (pin) setPinned(true);
+    if (activeRef.current === slug) {
+      setExpanded(true);
+      return;
+    }
+    // The panel mounts clipped to the cell and arms itself a frame later, so
+    // the transition has a starting state to animate from.
+    activeRef.current = slug;
+    setRect(measureCell(slug));
+    setActive(slug);
+    setExpanded(true);
   }, []);
 
   const close = useCallback(() => {
-    clearLeave();
-    setActive(null);
+    clearTimer(leaveTimer);
     setPinned(false);
     closedAt.current = { ...pointer.current };
+    if (activeRef.current) setRect(measureCell(activeRef.current));
+    setExpanded(false);
+    hideTimer.current = window.setTimeout(() => {
+      activeRef.current = null;
+      setActive(null);
+    }, motion.collapseMs);
   }, []);
+
+  // Sections opened by hover close when the pointer leaves the window.
+  const onLeaveAll = () => {
+    if (pinned || !motion.hoverExpands) return;
+    clearTimer(leaveTimer);
+    leaveTimer.current = window.setTimeout(close, motion.hoverCollapseDelayMs);
+  };
 
   const hoverOpen = useCallback(
     (slug: string) => {
@@ -99,140 +133,194 @@ export function Sections({ projects, initialSlug = null }: Props) {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") close();
     };
+    const onMove = (e: MouseEvent) => {
+      pointer.current = { x: e.clientX, y: e.clientY };
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("mousemove", onMove, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mousemove", onMove, { capture: true });
+    };
   }, [close]);
 
-  const onLeaveAll = () => {
-    if (pinned || !motion.hoverExpands) return;
-    clearLeave();
-    leaveTimer.current = window.setTimeout(() => setActive(null), motion.hoverCollapseDelayMs);
-  };
-
-  const anyOpen = active !== null;
   const isDesktop = useIsDesktop();
   const cols = isDesktop ? Math.min(motion.maxColumns, Math.max(1, projects.length)) : 1;
   const rows = Math.max(1, Math.ceil(projects.length / cols));
-  const openIndex = active === null ? -1 : projects.findIndex((p) => p.slug === active);
-  const openCol = openIndex < 0 ? null : openIndex % cols;
-  const openRow = openIndex < 0 ? null : Math.floor(openIndex / cols);
-  const duration = anyOpen ? motion.expandMs : motion.collapseMs;
-
-  // Empty cells in the last row take the color of the section above them so
-  // each column reads as one band, as in the design.
   const fillerCount = rows * cols - projects.length;
   const fillers = Array.from({ length: fillerCount }, (_, i) => {
     const index = projects.length + i;
     return projects[index - cols]?.bg_color ?? projects[index % cols]?.bg_color ?? "#ffffff";
   });
 
+  const panelProject = active ? projects.find((p) => p.slug === active) ?? null : null;
+
   return (
-    <main
-      className="grid h-dvh w-full overflow-hidden"
-      style={{
-        gridTemplateColumns: tracks(cols, openCol),
-        gridTemplateRows: tracks(rows, openRow),
-        transition: `grid-template-columns ${duration}ms ${motion.easing}, grid-template-rows ${duration}ms ${motion.easing}`,
-      }}
-      onMouseLeave={onLeaveAll}
-      onMouseEnter={clearLeave}
-    >
-      {projects.map((project) => {
-        const isOpen = active === project.slug;
-        return (
+    <>
+      <main
+        className="grid h-dvh w-full overflow-hidden"
+        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}
+        onMouseLeave={onLeaveAll}
+        onMouseEnter={() => clearTimer(leaveTimer)}
+      >
+        {projects.map((project) => (
           <section
             key={project.id}
-            data-open={isOpen || undefined}
+            ref={(el) => {
+              if (el) cellRefs.current.set(project.slug, el);
+              else cellRefs.current.delete(project.slug);
+            }}
             className="relative min-h-0 min-w-0 overflow-hidden"
             style={{ backgroundColor: project.bg_color }}
             onMouseEnter={(e) => {
               pointer.current = { x: e.clientX, y: e.clientY };
               hoverOpen(project.slug);
             }}
-            onMouseMove={(e) => {
-              pointer.current = { x: e.clientX, y: e.clientY };
-              if (!anyOpen) hoverOpen(project.slug);
+            onMouseMove={() => {
+              if (!active) hoverOpen(project.slug);
             }}
-            onClick={(e) => {
-              // Clicking the open section's background leaves it alone; the
-              // title is the toggle. Clicking a closed section opens and pins it.
-              if (!isOpen) {
-                e.preventDefault();
-                open(project.slug, true);
-              }
-            }}
+            onClick={() => open(project.slug, true)}
           >
             <a
               href={`/${project.slug}`}
-              className="font-slab absolute top-[23.4vh] z-10 block -translate-y-1/2 whitespace-nowrap leading-none outline-none focus-visible:underline"
-              style={{
-                color: project.accent_color,
-                fontSize: "var(--title-size)",
-                left: isOpen ? "max(4.44vw, calc((100vw - 1440px) / 2 + 64px))" : "50%",
-                transform: isOpen ? "translate(0, -50%)" : "translate(-50%, -50%)",
-                transition: `left ${motion.titleMs}ms ${motion.easing}, transform ${motion.titleMs}ms ${motion.easing}`,
-              }}
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                if (isOpen && pinned) close();
-                else open(project.slug, true);
-              }}
+              className="font-slab absolute left-1/2 block -translate-x-1/2 -translate-y-1/2 whitespace-nowrap leading-none outline-none focus-visible:underline"
+              style={{ top: `${motion.titleTopRatio * 100}%`, color: project.accent_color, fontSize: "var(--title-size)" }}
+              onClick={(e) => e.preventDefault()}
               onFocus={() => open(project.slug, false)}
             >
               {project.title}
             </a>
-
-            <div
-              className="font-condensed absolute top-[35vh] leading-[1.25]"
-              style={{
-                left: "max(24.1vw, calc((100vw - 1440px) / 2 + 347px))",
-                fontSize: "var(--body-size)",
-                pointerEvents: isOpen ? "auto" : "none",
-              }}
-              aria-hidden={!isOpen}
-            >
-              {[...project.lines, null].map((line, i) => {
-                const delay = isOpen ? motion.contentDelayMs + i * motion.contentStaggerMs : 0;
-                const style: React.CSSProperties = {
-                  opacity: isOpen ? 1 : 0,
-                  transform: isOpen ? "translateY(0)" : `translateY(${motion.contentRisePx}px)`,
-                  transition: `opacity ${motion.contentMs}ms ease ${delay}ms, transform ${motion.contentMs}ms ${motion.easing} ${delay}ms`,
-                };
-                if (line === null) {
-                  if (!project.link_label) return null;
-                  return (
-                    <p key="link" style={{ ...style, color: project.accent_color }}>
-                      {project.href ? (
-                        <a
-                          href={project.href}
-                          className="hover:underline"
-                          target={project.href.startsWith("/") ? undefined : "_blank"}
-                          rel="noreferrer"
-                          tabIndex={isOpen ? 0 : -1}
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {project.link_label}
-                        </a>
-                      ) : (
-                        <span>{project.link_label}</span>
-                      )}
-                    </p>
-                  );
-                }
-                return (
-                  <p key={i} style={style}>
-                    {line}
-                  </p>
-                );
-              })}
-            </div>
           </section>
-        );
-      })}
-      {fillers.map((color, i) => (
-        <div key={`filler-${i}`} aria-hidden="true" className="min-h-0 min-w-0" style={{ backgroundColor: color }} />
-      ))}
-    </main>
+        ))}
+        {fillers.map((color, i) => (
+          <div key={`filler-${i}`} aria-hidden="true" style={{ backgroundColor: color }} />
+        ))}
+      </main>
+
+      {panelProject && (
+        <Panel
+          project={panelProject}
+          expanded={expanded}
+          pinned={pinned}
+          rect={rect}
+          viewport={vp}
+          onTitleClick={() => (pinned ? close() : setPinned(true))}
+          onLeave={onLeaveAll}
+          onEnter={() => clearTimer(leaveTimer)}
+        />
+      )}
+    </>
+  );
+}
+
+type PanelProps = {
+  project: SectionData;
+  expanded: boolean;
+  pinned: boolean;
+  rect: Rect | null;
+  viewport: { w: number; h: number };
+  onTitleClick: () => void;
+  onLeave: () => void;
+  onEnter: () => void;
+};
+
+// A fixed, full-screen layer laid out in its open state and revealed with a
+// clip-path that starts as the cell's rectangle. The grid never moves.
+function Panel({ project, expanded: wantExpanded, pinned, rect, viewport, onTitleClick, onLeave, onEnter }: PanelProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  // Render one frame in the clipped state before expanding; otherwise the
+  // browser has no starting value and the reveal snaps. A deep link (no
+  // rect) starts open.
+  const [armed, setArmed] = useState(rect === null);
+  useLayoutEffect(() => {
+    if (armed) return;
+    void ref.current?.offsetWidth; // force style computation of the clipped state
+    const id = requestAnimationFrame(() => setArmed(true));
+    return () => cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const expanded = wantExpanded && armed;
+
+  const r = rect ?? { top: 0, left: 0, width: viewport.w, height: viewport.h };
+  const clip = expanded
+    ? "inset(0px 0px 0px 0px)"
+    : `inset(${r.top}px ${Math.max(0, viewport.w - r.left - r.width)}px ${Math.max(0, viewport.h - r.top - r.height)}px ${r.left}px)`;
+  const duration = expanded ? motion.expandMs : motion.collapseMs;
+  const ease = motion.easing;
+
+  return (
+    <div
+      ref={ref}
+      className="fixed inset-0 z-20 overflow-hidden"
+      style={{
+        backgroundColor: project.bg_color,
+        clipPath: clip,
+        transition: `clip-path ${duration}ms ${ease}`,
+        pointerEvents: expanded ? "auto" : "none",
+      }}
+      onMouseLeave={onLeave}
+      onMouseEnter={onEnter}
+      role="dialog"
+      aria-label={project.title}
+    >
+      <a
+        href={`/${project.slug}`}
+        className="font-slab absolute block whitespace-nowrap leading-none outline-none focus-visible:underline"
+        style={{
+          color: project.accent_color,
+          fontSize: "var(--title-size)",
+          top: expanded ? `${motion.openTitleTopVh}vh` : `${r.top + r.height * motion.titleTopRatio}px`,
+          left: expanded ? openTitleLeft : `${r.left + r.width / 2}px`,
+          transform: expanded ? "translate(0, -50%)" : "translate(-50%, -50%)",
+          transition: `top ${motion.titleMs}ms ${ease}, left ${motion.titleMs}ms ${ease}, transform ${motion.titleMs}ms ${ease}`,
+        }}
+        onClick={(e) => {
+          e.preventDefault();
+          onTitleClick();
+        }}
+        title={pinned ? "Close" : "Keep open"}
+      >
+        {project.title}
+      </a>
+
+      <div
+        className="font-condensed absolute top-[35vh] leading-[1.25]"
+        style={{ left: openBodyLeft, fontSize: "var(--body-size)" }}
+      >
+        {[...project.lines, null].map((line, i) => {
+          const delay = expanded ? motion.contentDelayMs + i * motion.contentStaggerMs : 0;
+          const style: React.CSSProperties = {
+            opacity: expanded ? 1 : 0,
+            transform: expanded ? "translateY(0)" : `translateY(${motion.contentRisePx}px)`,
+            transition: `opacity ${expanded ? motion.contentMs : 200}ms ease ${delay}ms, transform ${motion.contentMs}ms ${ease} ${delay}ms`,
+          };
+          if (line === null) {
+            if (!project.link_label) return null;
+            return (
+              <p key="link" style={{ ...style, color: project.accent_color }}>
+                {project.href ? (
+                  <a
+                    href={project.href}
+                    className="hover:underline"
+                    target={project.href.startsWith("/") ? undefined : "_blank"}
+                    rel="noreferrer"
+                    tabIndex={expanded ? 0 : -1}
+                  >
+                    {project.link_label}
+                  </a>
+                ) : (
+                  <span>{project.link_label}</span>
+                )}
+              </p>
+            );
+          }
+          return (
+            <p key={i} style={style}>
+              {line}
+            </p>
+          );
+        })}
+      </div>
+    </div>
   );
 }
