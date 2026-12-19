@@ -17,7 +17,7 @@ export async function getPublishedProjects(): Promise<Project[]> {
     .select("id, slug, title, bg_color, accent_color, lines, link_label, link_url, sort_order, published")
     .eq("published", true)
     .order("sort_order", { ascending: true });
-  if (error) throw new Error(`Could not load projects: ${error.message}`);
+  if (error) throw describe("projects", error);
   return data as Project[];
 }
 
@@ -38,8 +38,17 @@ export async function getSiteSettings(): Promise<SiteSettings> {
     .select("site_title, contact_email, contact_links")
     .eq("id", 1)
     .maybeSingle();
-  if (error) throw new Error(`Could not load settings: ${error.message}`);
+  if (error) throw describe("site_settings", error);
   return (data as SiteSettings | null) ?? seedSettings;
+}
+
+function describe(table: string, error: { code?: string; message: string }) {
+  if (error.code === "PGRST205") {
+    return new Error(
+      `Supabase table "${table}" does not exist yet. Run supabase/migrations/0001_init.sql in the Supabase SQL editor, then redeploy.`,
+    );
+  }
+  return new Error(`Could not load ${table}: ${error.message}`);
 }
 
 // A project link of "contact" resolves to the contact email from site settings.
