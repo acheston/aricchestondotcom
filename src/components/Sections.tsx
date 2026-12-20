@@ -21,6 +21,7 @@ export const motion = {
   // column grows sideways, and a surrounded cell grows in every direction.
   // "edges": each edge travels to the viewport edge in the same time (a wipe).
   growth: "center" as "center" | "edges",
+  squeezeNeighbors: true, // the grid compresses around the opening tile instead of being covered
   maxColumns: 3, // columns on wide screens; extra sections wrap to new rows
   mobileBreakpointPx: 768, // below this the sections stack in one column
   titleTopRatio: 240 / 512, // title baseline position inside a closed cell (from the Figma)
@@ -31,6 +32,7 @@ export type SectionData = Project & { href: string | null };
 
 type Props = { projects: SectionData[]; initialSlug?: string | null };
 type Rect = { top: number; left: number; width: number; height: number };
+
 
 const desktopQuery = `(min-width: ${motion.mobileBreakpointPx}px)`;
 function subscribeDesktop(cb: () => void) {
@@ -50,10 +52,12 @@ export function Sections({ projects, initialSlug = null }: Props) {
   const [active, setActive] = useState<string | null>(initialSlug);
   const [expanded, setExpanded] = useState<boolean>(initialSlug !== null);
   const [pinned, setPinned] = useState<boolean>(initialSlug !== null);
-  const [rect, setRect] = useState<Rect | null>(null);
+  // `expanded` is the intent; `revealed` is what the CSS sees. It lags one
+  // frame behind on open so the panel has a clipped starting state.
+  const [revealed, setRevealed] = useState<boolean>(initialSlug !== null);
   const [vp, setVp] = useState({ w: 0, h: 0 });
+  const stageRef = useRef<HTMLDivElement>(null);
 
-  const cellRefs = useRef(new Map<string, HTMLElement>());
   const activeRef = useRef<string | null>(initialSlug);
   const leaveTimer = useRef<number | null>(null);
   const hideTimer = useRef<number | null>(null);
@@ -72,12 +76,6 @@ export function Sections({ projects, initialSlug = null }: Props) {
     return () => window.removeEventListener("resize", measure);
   }, []);
 
-  const measureCell = (slug: string): Rect | null => {
-    const el = cellRefs.current.get(slug);
-    if (!el) return null;
-    const r = el.getBoundingClientRect();
-    return { top: r.top, left: r.left, width: r.width, height: r.height };
-  };
 
   const open = useCallback((slug: string, pin: boolean) => {
     clearTimer(leaveTimer);
@@ -90,17 +88,25 @@ export function Sections({ projects, initialSlug = null }: Props) {
     // The panel mounts clipped to the cell and arms itself a frame later, so
     // the transition has a starting state to animate from.
     activeRef.current = slug;
-    setRect(measureCell(slug));
     setActive(slug);
     setExpanded(true);
   }, []);
+
+  // Arm the reveal one frame after the panel mounts so the clipped starting
+  // state is committed before the transition begins.
+  useLayoutEffect(() => {
+    if (!expanded || !active) return;
+    void stageRef.current?.offsetWidth;
+    const id = requestAnimationFrame(() => setRevealed(true));
+    return () => cancelAnimationFrame(id);
+  }, [expanded, active]);
 
   const close = useCallback(() => {
     clearTimer(leaveTimer);
     setPinned(false);
     closedAt.current = { ...pointer.current };
-    if (activeRef.current) setRect(measureCell(activeRef.current));
     setExpanded(false);
+    setRevealed(false);
     hideTimer.current = window.setTimeout(() => {
       activeRef.current = null;
       setActive(null);
@@ -160,21 +166,102 @@ export function Sections({ projects, initialSlug = null }: Props) {
 
   const panelProject = active ? projects.find((p) => p.slug === active) ?? null : null;
 
+  // Closed-grid geometry, computed rather than measured so it stays valid
+  // while the grid is mid-animation and after a resize.
+  const activeIndex = active ? projects.findIndex((p) => p.slug === active) : -1;
+  const closedW = vp.w / cols;
+  const closedH = vp.h / rows;
+  const cellRect = (index: number): Rect => ({
+    left: (index % cols) * closedW,
+    top: Math.floor(index / cols) * closedH,
+    width: closedW,
+    height: closedH,
+  });
+  const rect: Rect | null = activeIndex >= 0 && vp.w > 0 ? cellRect(activeIndex) : null;
+  const r = rect ?? { top: 0, left: 0, width: vp.w, height: vp.h };
+  const geo = {
+    cx: r.left + r.width / 2,
+    cy: r.top + r.height / 2,
+    halfW: Math.max(1, r.width / 2),
+    halfH: Math.max(1, r.height / 2),
+  };
+  const scaleMax = Math.max(
+    1,
+    geo.cx / geo.halfW,
+    (vp.w - geo.cx) / geo.halfW,
+    geo.cy / geo.halfH,
+    (vp.h - geo.cy) / geo.halfH,
+  );
+  const stageVars = {
+    "--reveal": revealed ? 1 : 0,
+    "--s": `calc(1 + ${scaleMax - 1} * var(--reveal))`,
+    "--inv": "calc(1 - var(--reveal))",
+  } as React.CSSProperties;
+  const duration = revealed ? motion.expandMs : motion.collapseMs;
+
+  // While a tile opens, the grid's own tracks follow the panel's edges: the
+  // active column and row grow with it and the others compress, so the
+  // neighbours are squeezed aside rather than covered and nothing shows
+  // through. Track sizes always sum to the viewport.
+  const tracks = (() => {
+    if (activeIndex < 0 || !motion.squeezeNeighbors || !rect) {
+      return { columns: `repeat(${cols}, minmax(0, 1fr))`, rows: `repeat(${rows}, minmax(0, 1fr))` };
+    }
+    const axis = (count: number, at: number, center: number, half: number, size: number) => {
+      const before = `max(0px, calc(${center}px - ${half}px * var(--s)))`;
+      const after = `max(0px, calc(${size - center}px - ${half}px * var(--s)))`;
+      return Array.from({ length: count }, (_, k) => {
+        if (k < at) return `calc(${before} / ${at})`;
+        if (k > at) return `calc(${after} / ${count - 1 - at})`;
+        return `calc(${size}px - ${before} - ${after})`;
+      }).join(" ");
+    };
+    return {
+      columns: axis(cols, activeIndex % cols, geo.cx, geo.halfW, vp.w),
+      rows: axis(rows, Math.floor(activeIndex / cols), geo.cy, geo.halfH, vp.h),
+    };
+  })();
+
+  // Closed cells center their title. While a tile opens, each neighbour's
+  // title is anchored to the edge nearest the opening tile, so it rides along
+  // as the cell is pushed instead of sliding around inside it.
+  const cellTitleStyle = (index: number): React.CSSProperties => {
+    if (activeIndex < 0 || !rect) {
+      return { left: "50%", top: `${motion.titleTopRatio * 100}%`, transform: "translate(-50%, -50%)" };
+    }
+    const dx = Math.sign((index % cols) - (activeIndex % cols));
+    const dy = Math.sign(Math.floor(index / cols) - Math.floor(activeIndex / cols));
+    const style: React.CSSProperties = {};
+    let tx = "-50%";
+    if (dx < 0) {
+      style.right = closedW / 2;
+      tx = "50%";
+    } else if (dx > 0) style.left = closedW / 2;
+    else style.left = "50%";
+    let ty = "-50%";
+    if (dy < 0) {
+      style.bottom = closedH * (1 - motion.titleTopRatio);
+      ty = "50%";
+    } else style.top = closedH * motion.titleTopRatio;
+    style.transform = `translate(${tx}, ${ty})`;
+    return style;
+  };
+
   return (
-    <>
+    <div
+      ref={stageRef}
+      className="relative"
+      style={{ ...stageVars, transition: `--reveal ${duration}ms ${motion.easing}` }}
+    >
       <main
         className="grid h-dvh w-full overflow-hidden"
-        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}
+        style={{ gridTemplateColumns: tracks.columns, gridTemplateRows: tracks.rows }}
         onMouseLeave={onLeaveAll}
         onMouseEnter={() => clearTimer(leaveTimer)}
       >
-        {projects.map((project) => (
+        {projects.map((project, index) => (
           <section
             key={project.id}
-            ref={(el) => {
-              if (el) cellRefs.current.set(project.slug, el);
-              else cellRefs.current.delete(project.slug);
-            }}
             className="relative min-h-0 min-w-0 overflow-hidden"
             style={{ backgroundColor: project.bg_color }}
             onMouseEnter={(e) => {
@@ -188,8 +275,8 @@ export function Sections({ projects, initialSlug = null }: Props) {
           >
             <a
               href={`/${project.slug}`}
-              className="font-slab absolute left-1/2 block -translate-x-1/2 -translate-y-1/2 whitespace-nowrap leading-none outline-none focus-visible:underline"
-              style={{ top: `${motion.titleTopRatio * 100}%`, color: project.accent_color, fontSize: "var(--title-size)" }}
+              className="font-slab absolute block whitespace-nowrap leading-none outline-none focus-visible:underline"
+              style={{ ...cellTitleStyle(index), color: project.accent_color, fontSize: "var(--title-size)" }}
               onClick={(e) => e.preventDefault()}
               onFocus={() => open(project.slug, false)}
             >
@@ -205,7 +292,7 @@ export function Sections({ projects, initialSlug = null }: Props) {
       {panelProject && (
         <Panel
           project={panelProject}
-          expanded={expanded}
+          expanded={revealed}
           pinned={pinned}
           rect={rect}
           viewport={vp}
@@ -214,7 +301,7 @@ export function Sections({ projects, initialSlug = null }: Props) {
           onEnter={() => clearTimer(leaveTimer)}
         />
       )}
-    </>
+    </div>
   );
 }
 
@@ -231,51 +318,25 @@ type PanelProps = {
 
 // A fixed, full-screen layer laid out in its open state and revealed with a
 // clip-path that starts as the cell's rectangle. The grid never moves.
-function Panel({ project, expanded: wantExpanded, pinned, rect, viewport, onTitleClick, onLeave, onEnter }: PanelProps) {
-  const ref = useRef<HTMLDivElement>(null);
-  // Render one frame in the clipped state before expanding; otherwise the
-  // browser has no starting value and the reveal snaps. A deep link (no
-  // rect) starts open.
-  const [armed, setArmed] = useState(rect === null);
-  useLayoutEffect(() => {
-    if (armed) return;
-    void ref.current?.offsetWidth; // force style computation of the clipped state
-    const id = requestAnimationFrame(() => setArmed(true));
-    return () => cancelAnimationFrame(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const expanded = wantExpanded && armed;
-
+function Panel({ project, expanded, pinned, rect, viewport, onTitleClick, onLeave, onEnter }: PanelProps) {
   const r = rect ?? { top: 0, left: 0, width: viewport.w, height: viewport.h };
-  const duration = expanded ? motion.expandMs : motion.collapseMs;
   const ease = motion.easing;
-
-  // The reveal is driven by one registered custom property (--reveal, 0..1,
-  // see globals.css) that CSS transitions; the clip-path is derived from it.
   const cx = r.left + r.width / 2;
   const cy = r.top + r.height / 2;
   const halfW = Math.max(1, r.width / 2);
   const halfH = Math.max(1, r.height / 2);
-  const scaleMax = Math.max(1, cx / halfW, (viewport.w - cx) / halfW, cy / halfH, (viewport.h - cy) / halfH);
+  // --reveal, --s and --inv are inherited from the stage, which transitions them.
   const clip =
     motion.growth === "center"
       ? `inset(max(0px, calc(${cy}px - ${halfH}px * var(--s))) max(0px, calc(${viewport.w - cx}px - ${halfW}px * var(--s))) max(0px, calc(${viewport.h - cy}px - ${halfH}px * var(--s))) max(0px, calc(${cx}px - ${halfW}px * var(--s))))`
       : `inset(calc(${r.top}px * var(--inv)) calc(${Math.max(0, viewport.w - r.left - r.width)}px * var(--inv)) calc(${Math.max(0, viewport.h - r.top - r.height)}px * var(--inv)) calc(${r.left}px * var(--inv)))`;
-  const panelVars = {
-    "--reveal": expanded ? 1 : 0,
-    "--s": `calc(1 + ${scaleMax - 1} * var(--reveal))`,
-    "--inv": "calc(1 - var(--reveal))",
-  } as React.CSSProperties;
 
   return (
     <div
-      ref={ref}
       className="fixed inset-0 z-20 overflow-hidden"
       style={{
-        ...panelVars,
         backgroundColor: project.bg_color,
         clipPath: clip,
-        transition: `--reveal ${duration}ms ${ease}`,
         pointerEvents: expanded ? "auto" : "none",
       }}
       onMouseLeave={onLeave}

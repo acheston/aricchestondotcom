@@ -35,7 +35,7 @@ body {
 /* Drives the section reveal; registered so it can be transitioned. */
 @property --reveal {
   syntax: "<number>";
-  inherits: false;
+  inherits: true;
   initial-value: 0;
 }
 
