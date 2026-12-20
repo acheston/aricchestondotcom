@@ -16,6 +16,11 @@ export const motion = {
   hoverExpands: true, // mouse-over opens a section (click always does)
   hoverCollapseDelayMs: 120, // grace period before closing after the mouse leaves the window
   reopenTravelPx: 24, // after closing, the pointer must move this far before hover reopens
+  // "center": the cell scales uniformly about its own center and the viewport
+  // edges clamp it, so a corner cell grows from its corner, a full-height
+  // column grows sideways, and a surrounded cell grows in every direction.
+  // "edges": each edge travels to the viewport edge in the same time (a wipe).
+  growth: "center" as "center" | "edges",
   maxColumns: 3, // columns on wide screens; extra sections wrap to new rows
   mobileBreakpointPx: 768, // below this the sections stack in one column
   titleTopRatio: 240 / 512, // title baseline position inside a closed cell (from the Figma)
@@ -242,20 +247,35 @@ function Panel({ project, expanded: wantExpanded, pinned, rect, viewport, onTitl
   const expanded = wantExpanded && armed;
 
   const r = rect ?? { top: 0, left: 0, width: viewport.w, height: viewport.h };
-  const clip = expanded
-    ? "inset(0px 0px 0px 0px)"
-    : `inset(${r.top}px ${Math.max(0, viewport.w - r.left - r.width)}px ${Math.max(0, viewport.h - r.top - r.height)}px ${r.left}px)`;
   const duration = expanded ? motion.expandMs : motion.collapseMs;
   const ease = motion.easing;
+
+  // The reveal is driven by one registered custom property (--reveal, 0..1,
+  // see globals.css) that CSS transitions; the clip-path is derived from it.
+  const cx = r.left + r.width / 2;
+  const cy = r.top + r.height / 2;
+  const halfW = Math.max(1, r.width / 2);
+  const halfH = Math.max(1, r.height / 2);
+  const scaleMax = Math.max(1, cx / halfW, (viewport.w - cx) / halfW, cy / halfH, (viewport.h - cy) / halfH);
+  const clip =
+    motion.growth === "center"
+      ? `inset(max(0px, calc(${cy}px - ${halfH}px * var(--s))) max(0px, calc(${viewport.w - cx}px - ${halfW}px * var(--s))) max(0px, calc(${viewport.h - cy}px - ${halfH}px * var(--s))) max(0px, calc(${cx}px - ${halfW}px * var(--s))))`
+      : `inset(calc(${r.top}px * var(--inv)) calc(${Math.max(0, viewport.w - r.left - r.width)}px * var(--inv)) calc(${Math.max(0, viewport.h - r.top - r.height)}px * var(--inv)) calc(${r.left}px * var(--inv)))`;
+  const panelVars = {
+    "--reveal": expanded ? 1 : 0,
+    "--s": `calc(1 + ${scaleMax - 1} * var(--reveal))`,
+    "--inv": "calc(1 - var(--reveal))",
+  } as React.CSSProperties;
 
   return (
     <div
       ref={ref}
       className="fixed inset-0 z-20 overflow-hidden"
       style={{
+        ...panelVars,
         backgroundColor: project.bg_color,
         clipPath: clip,
-        transition: `clip-path ${duration}ms ${ease}`,
+        transition: `--reveal ${duration}ms ${ease}`,
         pointerEvents: expanded ? "auto" : "none",
       }}
       onMouseLeave={onLeave}

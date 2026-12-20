@@ -32,6 +32,13 @@ body {
   font-family: var(--font-condensed), "DIN Condensed", "Arial Narrow", sans-serif;
 }
 
+/* Drives the section reveal; registered so it can be transitioned. */
+@property --reveal {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [role="dialog"],
   [role="dialog"] * {
