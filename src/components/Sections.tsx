@@ -26,6 +26,7 @@ export const motion = {
   mobileBreakpointPx: 768, // below this the sections stack in one column
   titleTopRatio: 240 / 512, // title baseline position inside a closed cell (from the Figma)
   openTitleTopVh: 23.4, // title position when open, 240px of a 1024px frame
+  closeSizeRatio: 0.3, // close X height as a fraction of the title size
 };
 
 export type SectionData = Project & { href: string | null };
@@ -297,6 +298,7 @@ export function Sections({ projects, initialSlug = null }: Props) {
           rect={rect}
           viewport={vp}
           onTitleClick={() => (pinned ? close() : setPinned(true))}
+          onClose={close}
           onLeave={onLeaveAll}
           onEnter={() => clearTimer(leaveTimer)}
         />
@@ -312,13 +314,14 @@ type PanelProps = {
   rect: Rect | null;
   viewport: { w: number; h: number };
   onTitleClick: () => void;
+  onClose: () => void;
   onLeave: () => void;
   onEnter: () => void;
 };
 
 // A fixed, full-screen layer laid out in its open state and revealed with a
 // clip-path that starts as the cell's rectangle. The grid never moves.
-function Panel({ project, expanded, pinned, rect, viewport, onTitleClick, onLeave, onEnter }: PanelProps) {
+function Panel({ project, expanded, pinned, rect, viewport, onTitleClick, onClose, onLeave, onEnter }: PanelProps) {
   const r = rect ?? { top: 0, left: 0, width: viewport.w, height: viewport.h };
   const ease = motion.easing;
   const cx = r.left + r.width / 2;
@@ -363,6 +366,31 @@ function Panel({ project, expanded, pinned, rect, viewport, onTitleClick, onLeav
       >
         {project.title}
       </a>
+
+      <button
+        type="button"
+        aria-label="Close"
+        className="absolute block cursor-pointer outline-none focus-visible:opacity-70"
+        style={{
+          top: `${motion.openTitleTopVh}vh`,
+          right: openTitleLeft,
+          width: `calc(var(--title-size) * ${motion.closeSizeRatio})`,
+          height: `calc(var(--title-size) * ${motion.closeSizeRatio})`,
+          color: project.accent_color,
+          opacity: expanded ? 1 : 0,
+          transform: expanded ? "translateY(-50%) rotate(0deg)" : "translateY(-50%) rotate(-90deg)",
+          transition: `opacity ${expanded ? motion.contentMs : 200}ms ease ${expanded ? motion.contentDelayMs : 0}ms, transform ${motion.contentMs}ms ${ease} ${expanded ? motion.contentDelayMs : 0}ms`,
+        }}
+        tabIndex={expanded ? 0 : -1}
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+      >
+        <svg viewBox="0 0 100 100" className="block h-full w-full" aria-hidden="true">
+          <path d="M14 14 L86 86 M86 14 L14 86" stroke="currentColor" strokeWidth="20" strokeLinecap="square" fill="none" />
+        </svg>
+      </button>
 
       <div
         className="font-condensed absolute top-[35vh] leading-[1.25]"
